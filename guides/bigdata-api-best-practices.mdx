@@ -1,0 +1,202 @@
+---
+title: 'Developer Best Practices for the Bigdata.com API'
+description: 'Nine practices for building accurate, efficient, and resilient Bigdata.com API integrations.'
+icon: 'lightbulb'
+---
+
+To get the most out of the Bigdata.com platform, your architecture must be designed for efficiency, precision, and resiliency. Whether you are a Quantitative Researcher backtesting decades of market data, or an AI Engineer building the next generation of Financial GenAI Agents, this guide outlines the core best practices used by our most successful enterprise clients to build production-grade workflows.
+
+## Part 1: Core Querying Fundamentals
+
+### 1. Always Use RP\_ENTITY\_ID for Entity Resolution
+
+Never query our APIs using raw text or ticker symbols (e.g., searching for the string "Apple"). Corporate structures change, and natural language is deeply ambiguous. Always resolve your target companies, people, or places to our permanent `RP_ENTITY_ID` using our Knowledge Graph mapping tools first.
+
+<Tip>
+  Using `RP_ENTITY_ID` instead of raw text or tickers gives you 100%
+  point-in-time accuracy, automatic coverage of all corporate subsidiaries,
+  and eliminates false positives entirely.
+</Tip>
+
+### 2. Apply Event Taxonomy and Source Category Filters
+
+Pulling the entire firehose of unstructured news for a massive entity results in data bloat and slower processing times. Use our Event Taxonomy and Source Category filters in your JSON payload to maximize signal and minimize noise.
+
+<CodeGroup>
+```json Filtered Request Payload
+{
+  "entity_id": "RP_ENTITY_ID_HERE",
+  "filters": {
+    "event_group": ["credit", "bankruptcy"],
+    "source_category_ids": ["NewsWire", "PressRelease"]
+  },
+  "limit": 100
+}
+```
+</CodeGroup>
+
+<Tip>
+  Targeted filters drastically reduce payload sizes, speed up query latency,
+  and ensure your models only digest material facts.
+</Tip>
+
+### 3. Choose the Right Endpoint
+
+Choose the right endpoint for your specific workflow to optimize for speed and compute:
+
+<CardGroup cols={2}>
+  <Card title="Search API — /v1/search" icon="magnifying-glass">
+    Best for quantitative backtesting, feeding raw context into your own
+    internal LLMs (RAG), or building internal dashboards. Returns structured
+    JSON instantly for programmatic processing.
+  </Card>
+  <Card title="Research Agent API — /v1/research-agent" icon="robot">
+    Best when you need Bigdata.com to perform the generative synthesis for you
+    — such as auto-drafting an Investment Committee Memo or summarizing an
+    earnings transcript.
+  </Card>
+</CardGroup>
+
+---
+
+## Part 2: Generative AI and RAG Optimization
+
+### 4. Parse API Output Before Sending to Your LLM
+
+If you are using the Bigdata.com Search API to feed your own internal LLM (such as Claude, GPT, or Llama) for Retrieval-Augmented Generation (RAG), do not feed the raw JSON response directly into your prompt. Raw JSON includes brackets, empty fields, URLs, pagination tokens, and system metadata.
+
+<Note>
+  LLMs perform worse when given more context than needed. Passing raw API
+  responses directly causes the **"Lost in the Middle" effect** — the model
+  attends to irrelevant fields, inflates token cost, and produces lower-quality
+  answers.
+</Note>
+
+Build a lightweight parser between the Bigdata.com API and your LLM. Extract only the most dense, factual fields and convert them into clean text format.
+
+<CodeGroup>
+```python extract_fields.py
+def transform_for_llm(api_response: dict) -> list[dict]:
+    return [
+        {
+            "headline": item["headline"],
+            "snippet": item["snippet"],
+            "timestamp": item["timestamp"],
+            "sentiment_score": item["sentiment_score"],
+        }
+        for item in api_response.get("results", [])
+    ]
+```
+</CodeGroup>
+
+<Tip>
+  Passing 200 tokens of parsed, structured text instead of 2,000 tokens of raw
+  JSON makes your LLM run significantly cheaper, respond faster, and produce
+  answers with reduced hallucinations.
+</Tip>
+
+---
+
+## Part 3: Advanced Features for Scale
+
+### 5. Select the Correct Search Mode
+
+The Search API offers two distinct `search_mode` parameters depending on your application's design:
+
+| Mode | Best For | Allowed Filters |
+|------|----------|-----------------|
+| `fast` (default) | Programmatic pipelines, batch jobs, deterministic workflows | All filters |
+| `smart` | Natural language chat UIs where human users ask free-text questions | `timestamp` and `source` only |
+
+<Warning>
+  When using `smart` mode, you may **only** apply `timestamp` and `source`
+  filters. Applying any other filter returns a `400 Bad Request` error.
+  Validate your filter set before switching modes in production.
+</Warning>
+
+### 6. Use Batch Search for Large-Scale Workloads
+
+If you need to update risk models for the Russell 3000 or run heavy historical backtests, do not run thousands of synchronous API calls in a loop. Use the Batch Search API to submit multiple queries asynchronously. It is significantly more resilient to network timeouts, manages rate limits automatically, and reduces overhead on your internal servers.
+
+<Note>
+  For a complete walkthrough of large-scale batch operations, see the
+  [Large-Scale Search Cookbook](#). **TODO: replace `#` with the actual cookbook URL.**
+</Note>
+
+### 7. Use Workflow Templates for Repeatable Orchestration
+
+If your team repeatedly needs the same complex output — such as a structured "Competitor Risk Tearsheet" — do not hardcode the multi-step orchestration on your end. Use Workflow Templates to string together Search API calls and Research Agent prompts into a single, repeatable template hosted on Bigdata.com.
+
+<Tip>
+  With Workflow Templates, your developers only need to pass the target
+  `RP_ENTITY_ID` into the template. Bigdata.com automatically executes the
+  full multi-step retrieval and formatting.
+</Tip>
+
+---
+
+## Part 4: Resiliency and Security
+
+### 8. Handle Rate Limits with Backoff and Concurrency Controls
+
+<Note>
+  This section covers rate limiting and retry resilience. Pagination guidance
+  will be added in a forthcoming update.
+</Note>
+
+Enterprise environments must be built to handle network turbulence and large historical datasets. Implement **Sliding Window**, **Concurrency Semaphore**, and **Exponential Backoff** logic in your code. If your script hits a `429 Too Many Requests` error, your pipeline should automatically pause, wait, and retry rather than failing the entire batch job.
+
+<CodeGroup>
+```python retry_with_backoff.py
+import time
+import requests
+
+def search_with_retry(url: str, payload: dict, headers: dict, max_retries: int = 5) -> dict:
+    for attempt in range(max_retries):
+        response = requests.post(url, json=payload, headers=headers)
+        if response.status_code == 429:
+            wait_seconds = 2 ** attempt
+            time.sleep(wait_seconds)
+            continue
+        response.raise_for_status()
+        return response.json()
+    raise RuntimeError(f"Max retries ({max_retries}) exceeded")
+```
+</CodeGroup>
+
+### 9. Never Hardcode Your API Key
+
+Your `X-API-KEY` provides direct access to premium, licensed data.
+
+<Warning>
+  Never hardcode your `X-API-KEY` into client-side code, Jupyter Notebooks,
+  or public GitHub repositories. Hardcoded keys are frequently leaked via
+  version control and can result in unauthorized data access.
+</Warning>
+
+Always store your key as a secure environment variable or use a secrets manager, and route all requests through your secure backend.
+
+<CodeGroup>
+```python Environment Variable
+import os
+
+api_key = os.environ["BIGDATA_API_KEY"]
+headers = {"X-API-KEY": api_key}
+```
+
+```python AWS Secrets Manager
+import boto3
+import json
+
+def get_api_key(secret_name: str) -> str:
+    client = boto3.client("secretsmanager")
+    secret = client.get_secret_value(SecretId=secret_name)
+    return json.loads(secret["SecretString"])["api_key"]
+```
+</CodeGroup>
+
+<Tip>
+  For web applications, never call the Bigdata.com API directly from
+  client-side JavaScript. Always proxy requests through your own secure backend
+  so the API key is never exposed to the browser.
+</Tip>

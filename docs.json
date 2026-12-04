@@ -31,6 +31,12 @@
               "essentials/navigation",
               "essentials/reusable-snippets"
             ]
+          },
+          {
+            "group": "API Guides",
+            "pages": [
+              "guides/bigdata-api-best-practices"
+            ]
           }
         ]
       },
